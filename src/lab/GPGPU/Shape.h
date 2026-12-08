@@ -1,6 +1,10 @@
+#include "components/transform.h"
+#include "lab/lab04/transform3D.h"
+#include <unordered_map>
+
 class Shape {
 public:
-    std::string type;
+    std::string type; // cube, sphere or cylinder
     glm::vec3 centerPosition;
     float length; // If cube, this is the length of the side. If sphere/cylinder, this is the diameter
     glm::vec3 velocity;
@@ -21,5 +25,6 @@ public:
         velocity = vel;
         weight = w;
     }
+
 
 };
