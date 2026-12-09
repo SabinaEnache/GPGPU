@@ -1,6 +1,9 @@
+#pragma once
+
 #include "components/transform.h"
 #include "lab/lab04/transform3D.h"
 #include <unordered_map>
+#include <glm/glm.hpp>
 
 enum class ShapeType : uint8_t { Cube, Sphere, Cylinder };
 
@@ -29,3 +32,10 @@ public:
         : type(t), centerPosition(pos), length(len), velocity(vel), weight(w) {
     }
 };
+
+
+//punctul cel mai indepartat de centrul obiectului intr-o directie
+glm::vec3 SupportShape(Shape shape, glm::vec3 direction);
+
+//punctul suport al diferentei Minkowski A - B
+glm::vec3 MinkowskiDifference(Shape a, Shape b, glm::vec3 direction);

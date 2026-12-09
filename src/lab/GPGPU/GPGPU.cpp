@@ -8,10 +8,12 @@
 #include <string>
 #include <iostream>
 
+#define COLLISION_ITERATIONS 2
+
 using namespace std;
 using namespace lab;
 
-static const float EPS = 1e-6f;
+
 
 GPGPU::GPGPU()
 {
@@ -254,7 +256,11 @@ void GPGPU::KeepInside(Shape& shape)
             shape.centerPosition[axis] = -limit;
             shape.velocity[axis] = std::max(shape.velocity[axis], 0.0f);
         }
-
+        if (shape.centerPosition[axis] > limit)
+        {
+            shape.centerPosition[axis] = limit;
+            shape.velocity[axis] = std::min(shape.velocity[axis], 0.0f);
+        }
     }
 }
 
@@ -268,7 +274,8 @@ void GPGPU::ResolveCollision(Shape& a, Shape& b)
 
     glm::vec3 normal; //de la A catre B
     float depth;
-    if (!GJK(a, b) || !EPA(a, b, normal, depth)) return;
+    static std::vector<glm::vec3> simplex;
+    if (!GJK(a, b, simplex) || !EPA(a, b, simplex, normal, depth)) return;
 
     //1 = obiectul se poate misca, 0 = e pe podea si e impins in ea
     float floorY = -bigCubeLength / 2 + 0.001f;
@@ -294,7 +301,7 @@ void GPGPU::ResolveCollision(Shape& a, Shape& b)
 
     glm::vec3 relative = b.velocity - a.velocity;
     glm::vec3 sliding = relative - normal * glm::dot(relative, normal);
-    glm::vec3 change = Friction(sliding, FRICTION * glm::length(impulse) * total) / total;
+    glm::vec3 change = Friction(sliding, friction * glm::length(impulse) * total) / total;
     a.velocity -= change * moveA;
     b.velocity += change * moveB;
 }
@@ -325,403 +332,15 @@ void GPGPU::Init()
 	// Setting the bounding cube length to 20 for now
 	bigCubeLength = 20;
 
+    restitution = 0.3f;
+    friction = 0.4f;
+
 	// Framerate timer initialization
     double lastTime = glfwGetTime();
     int nbFrames = 0;
 
     std::vector<glm::vec3> simplex = {};
     glm::vec3 direction = glm::vec3(0);
-}
-
-//produsul vectorial (AxB)xC unde A,B si C sunt vectori
-glm::vec3 GPGPU::TripleProduct(glm::vec3 A, glm::vec3 B, glm::vec3 C) 
-{
-    return glm::cross(glm::cross(A, B), C);
-}
-
-//punctul cel mai indepartat de centrul obiectului intr-o directie
-glm::vec3 GPGPU::SupportShape(Shape shape, glm::vec3 direction) 
-{
-    glm::vec3 center = shape.centerPosition;
-    
-    switch (shape.type) {
-        case ShapeType::Cube:
-        {
-            float semiinaltime = shape.length / 2;
-            return center + glm::vec3(direction.x >= 0 ? semiinaltime : -semiinaltime,
-                direction.y >= 0 ? semiinaltime : -semiinaltime,
-                direction.z >= 0 ? semiinaltime : -semiinaltime);
-
-        }
-        case ShapeType::Sphere:
-        {
-            float raza = shape.length / 2;
-            float len = glm::length(direction);
-            if (len < EPS) return center + glm::vec3(raza, 0, 0);
-            return center + direction * (raza / len); //nu merge doar center + raza?
-        }
-
-        case ShapeType::Cylinder:
-        {
-            float r = shape.length / 2;
-            float hh = shape.length / 2;
-            glm::vec3 p = center;
-            p.y += (direction.y >= 0 ? hh : -hh);
-
-            glm::vec2 radial(direction.x, direction.z);
-            float len = glm::length(radial);
-            if (len > EPS) {
-                radial = radial / len * r;
-                p.x += radial.x;
-                p.z += radial.y;
-            }
-            return p;
-        }
-    }
-
-    return center;
-}
-
-bool GPGPU::LineCase(std::vector<glm::vec3>& simplex, glm::vec3& direction) 
-{
-    //printf("line case\n");
-    glm::vec3 A = simplex[0];
-    glm::vec3 B = simplex[1];
-    glm::vec3 AB = normalize(B - A);
-    glm::vec3 AO = normalize(-A);
-    
-    //cautam un al treilea punct
-    if (glm::dot(AB, AO) > 0) 
-    {
-        direction = TripleProduct(AB, AO, AB); //normala pe AB catre origine
-    }
-    else //originea e in partea opusa fata de B, deci ne uitam pe directia AO
-    {
-        simplex = { A };
-        direction = AO;
-    }
-    //sanse minuscule ca originea sa fie pe linie, deci nu le luam in considerare si returnam mereu fals
-    return false;
-}
-
-bool GPGPU::TriangleCase(std::vector<glm::vec3>& simplex, glm::vec3& direction)
-{
-    //printf("triangle case\n");
-    glm::vec3 A = simplex[0];
-    glm::vec3 B = simplex[1];
-    glm::vec3 C = simplex[2];
-
-    glm::vec3 AB = normalize(B - A);
-    glm::vec3 AC = normalize(C - A);
-    glm::vec3 AO = normalize(-A);
-
-    glm::vec3 ABC = normalize(glm::cross(AB, AC)); //produs vectorial intre AB si AC => triunghiul ABC
-
-    glm::vec3 normalaPeAB = TripleProduct(AC, AB, AB); 
-    glm::vec3 normalaPeAC = TripleProduct(AB, AC, AC);
-
-
-    //Rab - cautam un alt punct pentru un triunghi nou
-    if (glm::dot(normalaPeAB, AO) > 0) //daca produsul scalar dintre normala pe AB si AO > 0 (merge in directia opusa lui C)
-    {
-        //originea este dincolo de AB, deci C nu e bun
-        simplex = { A, B };
-        direction = normalaPeAB;
-        return false;
-    }
-
-    //Rac - cautam un alt punct pentru un triunghi nou
-    if (glm::dot(normalaPeAC, AO) > 0) //daca produsul scalar dintre normala pe AC si AO > 0 (merge in directia opusa lui B)
-    {
-        //inseamna ca originea e dincolo de AC, deci B nu e bun
-        simplex = { A, C };
-        direction = normalaPeAC;
-        return false;
-    }
-
-    //daca originea nu este nici in Rab, nici in Rac, se verifica tot triunghiul
-    float side = glm::dot(ABC, AO);
-    if (std::abs(side) < EPS) return true; //daca produsul vectorial dintre triunghiul ABC si AO e basically zero => originea e PE triunghi
-    if (side > 0) { //originea e deasupra triunghiului => tetraedru
-        direction = ABC;
-    }
-    else { //originea e sub triunghi => tetraedru
-        direction = -ABC;
-    }
-    return false;
-
-    ////glm::dot(glm::cross(ABC,AC), AO) > 0 == glm::dot(normalaPeAB, AO) > 0
-    //if (glm::dot(normalaPeAB, AO) > 0) //originea e dincolo de AB, deci eliminam C
-    //{
-    //    if (glm::dot(AC, AO) > 0) 
-    //    {
-    //        simplex = {A, C};
-    //        direction = normalaPeAC;
-    //        //direction = TripleProduct(AC, AO, AC);
-    //    }
-    //    else 
-    //    {
-    //        simplex = { A,C };
-    //        return LineCase(simplex, direction);
-    //    }
-    //}
-    //else
-    //{
-    //    if (glm::dot(glm::cross(AB, ABC), AO) > 0) 
-    //    {
-    //        simplex = { A,B };
-    //        return LineCase(simplex, direction);
-    //    }
-    //    else
-    //    {
-    //        if (glm::dot(ABC, AO) > 0) 
-    //        {
-    //            direction = ABC;
-    //        }
-    //        else 
-    //        {
-    //            simplex = { A, B, C };
-    //            direction = -ABC;
-    //        }
-    //    }
-    //}
-
-    //return false;
-}
-
-bool GPGPU::TetrahedronCase(std::vector<glm::vec3>& simplex, glm::vec3& direction) 
-{
-    //printf("tetrahedron case\n");
-    glm::vec3 A = simplex[0];
-    glm::vec3 B = simplex[1];
-    glm::vec3 C = simplex[2];
-    glm::vec3 D = simplex[3];
-
-    glm::vec3 AB = normalize(B - A);
-    glm::vec3 AC = normalize(C - A);
-    glm::vec3 AD = normalize(D - A);
-    glm::vec3 AO = normalize(-A);
-
-    glm::vec3 ABC = normalize(glm::cross(AB, AC));
-    glm::vec3 ACD = normalize(glm::cross(AC, AD));
-    glm::vec3 ABD = normalize(glm::cross(AD, AB));
-
-    if (glm::dot(ABC, AO) > 0) { //daca originea e deasupra ABC
-        simplex = { A,B,C };
-        return TriangleCase(simplex, direction);
-    }
-    if (glm::dot(ACD, AO) > 0) { //daca originea e deasupra ACD
-        simplex = { A,C,D };
-        return TriangleCase(simplex, direction);
-    }
-    if (glm::dot(ABD, AO)>0) { //daca originea e deasupra ABD
-        simplex = { A, D, B };
-        return TriangleCase(simplex, direction);
-    }
-
-    //daca originea e sub toate cele 3 triunghiuri (+BCD care e fostul ABC de la care am ajuns aici), inseamna ca originea este IN tetraedru
-    return true;
-}
-
-bool GPGPU::HandleSimplex(std::vector<glm::vec3>& simplex, glm::vec3& direction) 
-{
-    switch (simplex.size()) {
-        case 2: return LineCase(simplex, direction);
-        case 3: return TriangleCase(simplex, direction);
-        case 4: return TetrahedronCase(simplex, direction);
-    }
-    return false;
-}
-
-bool GPGPU::GJK(Shape shapeA, Shape shapeB) 
-{
-    simplex.clear();
-    //direction = normalize(shapeB.centerPosition - shapeA.centerPosition);
-    glm::vec3 supportPoint = MinkowskiDifference(shapeA, shapeB, glm::vec3(1,0,0));
-
-    simplex.insert(simplex.begin(), supportPoint);
-    direction = normalize(-supportPoint);
-
-    for(int i = 0; i < EPA_MAX_ITERATIONS; i++) {
-        supportPoint = MinkowskiDifference(shapeA, shapeB, direction);
-
-        if (glm::dot(supportPoint, direction) < 0) 
-        {
-            return false;
-        }
-
-        simplex.insert(simplex.begin(), supportPoint);
-
-        if (HandleSimplex(simplex, direction))
-        {
-            //std::cout << "Numarul de iteratii: " << i << endl;
-            return true;
-        }
-    }
-    return false;
-
-}
-
-//punctul suport (diferenta dintre cel mai indepartat punct al primei forme intr-o directie si cel mai indepartat punct al celei de-a doua forma in opusul directiei)
-glm::vec3 GPGPU::MinkowskiDifference(Shape a, Shape b, glm::vec3 direction) 
-{
-    return SupportShape(a, direction) - SupportShape(b, -direction);
-}
-
-//adauga punctul p doar daca mareste dimensiunea simplexului (punct -> linie -> triunghi -> tetraedru)
-bool GPGPU::AddIfIndependent(std::vector<glm::vec3>& polytope, glm::vec3 p)
-{
-    if (polytope.size() == 1 && glm::length(p - polytope[0]) < EPA_TOL) return false;
-
-    if (polytope.size() == 2)
-    {
-        glm::vec3 AB = normalize(polytope[1] - polytope[0]);
-        if (glm::length(glm::cross(AB, p - polytope[0])) < EPA_TOL) return false; //p e pe linie
-    }
-
-    if (polytope.size() == 3)
-    {
-        glm::vec3 n = normalize(glm::cross(polytope[1] - polytope[0], polytope[2] - polytope[0]));
-        if (std::abs(glm::dot(n, p - polytope[0])) < EPA_TOL) return false; //p e in planul triunghiului
-    }
-
-    polytope.push_back(p);
-    return true;
-}
-
-//GJK se poate opri cu doar 3 puncte (originea e PE triunghi), dar EPA are nevoie de un tetraedru cu volum
-bool GPGPU::BuildTetrahedron(Shape shapeA, Shape shapeB, std::vector<glm::vec3>& polytope)
-{
-    std::vector<glm::vec3> initial = polytope;
-    polytope.clear();
-    for (glm::vec3 p : initial)
-        if (polytope.empty()) polytope.push_back(p);
-        else AddIfIndependent(polytope, p);
-
-    std::vector<glm::vec3> directions = { {1,0,0}, {-1,0,0}, {0,1,0}, {0,-1,0}, {0,0,1}, {0,0,-1} };
-
-    //daca avem un triunghi, normala lui e cea mai buna directie pentru al patrulea punct
-    if (polytope.size() == 3)
-    {
-        glm::vec3 n = normalize(glm::cross(polytope[1] - polytope[0], polytope[2] - polytope[0]));
-        directions.insert(directions.begin(), { n, -n });
-    }
-
-    for (glm::vec3 d : directions)
-    {
-        if (polytope.size() == 4) break;
-        AddIfIndependent(polytope, MinkowskiDifference(shapeA, shapeB, d));
-    }
-
-    return polytope.size() == 4;
-}
-
-//construieste o fata cu normala orientata spre exteriorul politopului
-bool GPGPU::MakeFace(const std::vector<glm::vec3>& polytope, int a, int b, int c, glm::vec3 interior, Face& face)
-{
-    glm::vec3 n = glm::cross(polytope[b] - polytope[a], polytope[c] - polytope[a]);
-    float len = glm::length(n);
-    if (len < 1e-10f) return false; //triunghi degenerat
-
-    n /= len;
-    //orientam dupa un punct din interior, nu dupa origine (originea poate fi chiar pe fata)
-    if (glm::dot(n, polytope[a] - interior) < 0)
-    {
-        n = -n;
-        std::swap(b, c);
-    }
-
-    face = { a, b, c, n, glm::dot(n, polytope[a]) }; //distanta de la origine la planul fetei
-    return true;
-}
-
-//daca muchia exista deja in sens invers, e comuna la doua fete sterse, deci nu face parte din contur
-void GPGPU::AddEdge(std::vector<std::pair<int, int>>& edges, int a, int b)
-{
-    for (size_t i = 0; i < edges.size(); i++)
-    {
-        if (edges[i].first == b && edges[i].second == a)
-        {
-            edges.erase(edges.begin() + i);
-            return;
-        }
-    }
-    edges.push_back({ a, b });
-}
-
-//extindem politopul pana gasim fata diferentei Minkowski cea mai apropiata de origine
-//normal = directia de la A catre B, depth = cat de mult se suprapun
-bool GPGPU::EPA(Shape shapeA, Shape shapeB, glm::vec3& normal, float& depth)
-{
-    //doua sfere se rezolva direct: exact si mult mai rapid decat prin extinderea politopului
-    if (shapeA.type == ShapeType::Sphere && shapeB.type == ShapeType::Sphere)
-    {
-        glm::vec3 AB = shapeB.centerPosition - shapeA.centerPosition;
-        float dist = glm::length(AB);
-        normal = dist > EPS ? AB / dist : glm::vec3(1, 0, 0);
-        depth = (shapeA.length + shapeB.length) / 2 - dist;
-        return depth >= 0;
-    }
-
-    std::vector<glm::vec3> polytope = simplex; //copie a simplexului lasat de GJK
-    if (!BuildTetrahedron(shapeA, shapeB, polytope)) return false;
-
-    glm::vec3 interior = (polytope[0] + polytope[1] + polytope[2] + polytope[3]) / 4.0f;
-
-    std::vector<Face> faces;
-    int start[4][3] = { {0,1,2}, {0,2,3}, {0,3,1}, {1,3,2} };
-    for (auto& f : start)
-    {
-        Face face;
-        if (!MakeFace(polytope, f[0], f[1], f[2], interior, face)) return false;
-        faces.push_back(face);
-    }
-
-    for (int i = 0; i < EPA_MAX_ITERATIONS; i++)
-    {
-        //fata cea mai apropiata de origine
-        Face closest = faces[0];
-        for (const Face& f : faces)
-            if (f.distance < closest.distance) closest = f;
-
-        normal = closest.normal;
-        depth = std::max(closest.distance, 0.0f);
-
-        //incercam sa impingem fata respectiva mai departe
-        glm::vec3 supportPoint = MinkowskiDifference(shapeA, shapeB, closest.normal);
-        if (glm::dot(supportPoint, closest.normal) - closest.distance < EPA_TOL)
-            return true; //nu se mai poate extinde, am ajuns la margine
-
-        polytope.push_back(supportPoint);
-        int newIndex = (int)polytope.size() - 1;
-
-        //stergem fetele vizibile din noul punct si retinem conturul gaurii
-        std::vector<std::pair<int, int>> edges;
-        for (size_t j = 0; j < faces.size(); )
-        {
-            Face f = faces[j];
-            if (glm::dot(f.normal, supportPoint - polytope[f.a]) > 1e-6f)
-            {
-                AddEdge(edges, f.a, f.b);
-                AddEdge(edges, f.b, f.c);
-                AddEdge(edges, f.c, f.a);
-                faces.erase(faces.begin() + j);
-            }
-            else j++;
-        }
-
-        //inchidem gaura cu fete noi
-        for (auto& e : edges)
-        {
-            Face face;
-            if (MakeFace(polytope, e.first, e.second, newIndex, interior, face))
-                faces.push_back(face);
-        }
-
-        if (faces.empty()) return false;
-    }
-
-    return true; //limita de iteratii: normal si depth sunt cea mai buna aproximare
 }
 
 Texture2D* GPGPU::LoadTexture(const char* imagePath)
@@ -845,13 +464,16 @@ void GPGPU::FrameStart()
 }
 
 void GPGPU::Update(float deltaTimeSeconds)
-
 {
-
     for each(const auto& shape in shapes)
     {
         SpawnShape(shape);
     }
+
+    // start aici ca sa masuram cat dureaza calculele
+    auto startTimer = std::chrono::high_resolution_clock::now();
+
+
     //1. miscare
     for (auto& shape : shapes) {
         shape.velocity.y -= gravity * deltaTimeSeconds;
@@ -866,18 +488,19 @@ void GPGPU::Update(float deltaTimeSeconds)
         for (auto& s : shapes) KeepInside(s);
     }
 
+    // stop timer
+    auto endTimer = std::chrono::high_resolution_clock::now();
+    auto timerDurationMs = std::chrono::duration<float, std::milli>(endTimer - startTimer).count();
+
     // Time measurements for framerate calculation
     // Measure speed
     double currentTime = glfwGetTime();
     nbFrames++;
     if (currentTime - lastTime >= 1.0) { // If last prinf() was more than 1 sec ago
         // printf and reset timer
-		// TODO: find out how to add to overwrite window name with framerate
         double fps = double(nbFrames) / (currentTime - lastTime);
-        window->MakeCurrentContext();
-		window->props.name = " - FPS: " + std::to_string(fps);
 
-        printf("%.2f ms/frame\n", fps);
+        printf("%.2f FPS | %.2f ms\n", fps, timerDurationMs);
         nbFrames = 0;
         lastTime = currentTime;
     }
@@ -1080,6 +703,18 @@ void GPGPU::OnKeyPress(int key, int mods)
         shapes.clear();
         printf("Cleared all shapes\n");
 	}
+    if (key == GLFW_KEY_8)
+    {
+        for (auto& s : shapes)
+        {
+            float x = (rand() % 201 - 100) / 10; // [-10,10]
+            float y = (rand() % 201) / 10; //  [0,20] (mereu in sus)
+            float z = (rand() % 201 - 100) / 10; // [-10, 10]
+
+            s.velocity += glm::vec3(x, y, z);
+        }
+        printf("Random impulse applied\n");
+    }
 }
 
 
