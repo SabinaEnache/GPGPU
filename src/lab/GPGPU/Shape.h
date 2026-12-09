@@ -2,29 +2,30 @@
 #include "lab/lab04/transform3D.h"
 #include <unordered_map>
 
+enum class ShapeType : uint8_t { Cube, Sphere, Cylinder };
+
+// numele mesh-ului din map-ul `meshes` (pentru cand ai nevoie de string)
+inline const char* ShapeTypeName(ShapeType t)
+{
+    switch (t) {
+    case ShapeType::Cube:     return "cube";
+    case ShapeType::Sphere:   return "sphere";
+    case ShapeType::Cylinder: return "cylinder";
+    }
+    return NULL;
+}
+
 class Shape {
 public:
-    std::string type; // cube, sphere or cylinder
+    ShapeType type;
     glm::vec3 centerPosition;
-    float length; // If cube, this is the length of the side. If sphere/cylinder, this is the diameter
+    float length; // cub: latura; sfera/cilindru: diametrul
     glm::vec3 velocity;
-    int weight; // will probably be 1
+    int weight;
 
-    Shape() {
-        type = "cube";
-        centerPosition = glm::vec3(0);
-        length = 1.0f;
-        velocity = glm::vec3(0);
-        weight = 1;
+    Shape() : type(ShapeType::Cube), centerPosition(0), length(1.0f), velocity(0), weight(1) {}
+
+    Shape(ShapeType t, glm::vec3 pos, float len, glm::vec3 vel, int w)
+        : type(t), centerPosition(pos), length(len), velocity(vel), weight(w) {
     }
-
-    Shape(std::string t, glm::vec3 pos, float len, glm::vec3 vel, int w) {
-        type = t;
-        centerPosition = pos;
-        length = len;
-        velocity = vel;
-        weight = w;
-    }
-
-
 };

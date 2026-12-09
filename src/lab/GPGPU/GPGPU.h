@@ -51,6 +51,7 @@ namespace lab
         bool HandleSimplex(std::vector<glm::vec3>& simplex, glm::vec3& direction);
         bool GJK(Shape shapeA, Shape shapeB);
 
+        void BuildPairs();
         void KeepInside(Shape& shape);
         void ResolveCollision(Shape& a, Shape& b);
 
@@ -99,6 +100,7 @@ namespace lab
         };
 
         bool MakeFace(const std::vector<glm::vec3>& polytope, int a, int b, int c, glm::vec3 interior, Face& face);
+        std::vector<std::pair<int, int>> pairs; std::vector<int> cellOf, cellStart, cellItems;
 
     };
 }   // namespace lab

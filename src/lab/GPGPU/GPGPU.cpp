@@ -23,25 +23,6 @@ GPGPU::~GPGPU()
 }
 
 
-void GPGPU::DrawQuad()
-{
-    vector<VertexFormat> quadVertices
-    {
-        VertexFormat(glm::vec3(-10, -10, 0.0), glm::vec3(0.7,0.8,0.96)),
-        VertexFormat(glm::vec3(10, -10, 0.0), glm::vec3(0.7,0.8,0.96)),
-        VertexFormat(glm::vec3(-10, 10, 0.0), glm::vec3(0.7,0.8,0.96)),
-        VertexFormat(glm::vec3(10, 10, 0.0), glm::vec3(0.7,0.8,0.96))
-    };
-
-    vector<unsigned int> quadIndices
-    {
-        0, 1, 2,
-        1, 3, 2
-    };
-
-    CreateMesh("quad", quadVertices, quadIndices);
-}
-
 void GPGPU::DrawCube()
 {
     vector<VertexFormat> cubeVertices
@@ -71,7 +52,7 @@ void GPGPU::DrawCube()
         2, 6, 4,
         0, 2, 4
     };
-    std::cout << "Numarul de vertecsi ai cubului: " << cubeVertices.size() << endl;
+    // std::cout << "Numarul de vertecsi ai cubului: " << cubeVertices.size() << endl;
     // Create the mesh from the data
     CreateMesh("cube", cubeVertices, cubeIndices);
 }
@@ -82,18 +63,17 @@ void GPGPU::DrawSphere()
     const int sectorCount = 8;
     const int stackCount = 4;
     const float radius = 0.5f;
-    const float pi = 3.14f;
 
     vector<VertexFormat> vertices;
     vector<unsigned int> indices;
 
     for (int stack = 0; stack <= stackCount; stack++) {
-        float stackAngle = -pi / 2.0f + pi * stack / stackCount;
+        float stackAngle = -glm::pi<float>() / 2.0f + glm::pi<float>() * stack / stackCount;
         float y = radius * sin(stackAngle);
         float xz = radius * cos(stackAngle);
 
         for (int sector = 0; sector <= sectorCount; sector++) {
-            float sectorAngle = 2.0f * pi * sector / sectorCount;
+            float sectorAngle = 2.0f * glm::pi<float>() * sector / sectorCount;
 
             float x = xz * cos(sectorAngle);
             float z = xz * sin(sectorAngle);
@@ -128,7 +108,6 @@ void GPGPU::DrawCylinder()
     const float radius = 0.5f;
     const float height = 1.0f;
     const float halfHeight = height / 2.0f;
-    const float pi = 3.14f;
 
     vector<VertexFormat> vertices;
     vector<unsigned int> indices;
@@ -138,7 +117,7 @@ void GPGPU::DrawCylinder()
         float y = yIndex == 0 ? -halfHeight : halfHeight;
 
         for (int sector = 0; sector <= sectorCount; sector++) {
-            float sectorAngle = 2.0f * pi * sector / sectorCount;
+            float sectorAngle = 2.0f * glm::pi<float>() * sector / sectorCount;
             float x = radius * cos(sectorAngle);
             float z = radius * sin(sectorAngle);
 
@@ -204,7 +183,7 @@ void GPGPU::SpawnShape(Shape shape)
     glm::mat4 model = glm::mat4(1);
     model = glm::translate(model, shape.centerPosition);
     model *= glm::scale(glm::mat4(1), glm::vec3(shape.length));
-    RenderSimpleMesh(meshes[shape.type], shaders["LabShader"], model, glm::vec3(1));
+    RenderSimpleMesh(meshes[ShapeTypeName(shape.type)], shaders["LabShader"], model, glm::vec3(1));
 
 }
 
@@ -213,6 +192,54 @@ static glm::vec3 Friction(const glm::vec3& sliding, float maxChange)
     float speed = glm::length(sliding);
     if (speed <= maxChange) return -sliding; //se opreste de tot
     return -sliding * (maxChange / speed);
+}
+
+void GPGPU::BuildPairs()
+{
+    const int n = (int)shapes.size();
+    pairs.clear();
+    if (n < 2) return;
+
+    float maxLen = 0.f;
+    for (const Shape& s : shapes) maxLen = std::max(maxLen, s.length);
+
+    const int dim = std::max(1, (int)(bigCubeLength / maxLen));
+    const float cellSize = bigCubeLength / dim;          // >= maxLen
+    const float origin = -bigCubeLength * 0.5f;
+    auto coord = [&](float v) {
+        return glm::clamp((int)std::floor((v - origin) / cellSize), 0, dim - 1);
+        };
+
+    // counting sort: obiectele grupate pe celule
+    cellOf.resize(n);
+    cellStart.assign(dim * dim * dim + 1, 0);
+    for (int i = 0; i < n; i++) {
+        const glm::vec3& p = shapes[i].centerPosition;
+        cellOf[i] = (coord(p.x) * dim + coord(p.y)) * dim + coord(p.z);
+        cellStart[cellOf[i] + 1]++;
+    }
+    for (size_t c = 1; c < cellStart.size(); c++) cellStart[c] += cellStart[c - 1];
+
+    cellItems.resize(n);
+    std::vector<int> cursor(cellStart.begin(), cellStart.end() - 1);
+    for (int i = 0; i < n; i++) cellItems[cursor[cellOf[i]]++] = i;
+
+    // fiecare obiect se uita doar in cele 27 de celule din jur
+    for (int i = 0; i < n; i++) {
+        int c = cellOf[i];
+        int cz = c % dim, cy = (c / dim) % dim, cx = c / (dim * dim);
+        for (int dx = -1; dx <= 1; dx++)
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dz = -1; dz <= 1; dz++) {
+                    int nx = cx + dx, ny = cy + dy, nz = cz + dz;
+                    if (nx < 0 || ny < 0 || nz < 0 || nx >= dim || ny >= dim || nz >= dim) continue;
+                    int nc = (nx * dim + ny) * dim + nz;
+                    for (int k = cellStart[nc]; k < cellStart[nc + 1]; k++) {
+                        int j = cellItems[k];
+                        if (j > i) pairs.emplace_back(i, j);
+                    }
+                }
+    }
 }
 
 //tine obiectul in interiorul cubului mare si anuleaza viteza spre perete
@@ -227,11 +254,7 @@ void GPGPU::KeepInside(Shape& shape)
             shape.centerPosition[axis] = -limit;
             shape.velocity[axis] = std::max(shape.velocity[axis], 0.0f);
         }
-        if (shape.centerPosition[axis] > limit)
-        {
-            shape.centerPosition[axis] = limit;
-            shape.velocity[axis] = std::min(shape.velocity[axis], 0.0f);
-        }
+
     }
 }
 
@@ -288,17 +311,9 @@ void GPGPU::Init()
         shader->CreateAndLink();
         shaders[shader->GetName()] = shader;
     }
-    {
-        Shader* shader = new Shader("TransparentShader");
-        shader->AddShader(PATH_JOIN(window->props.selfDir, "src/lab", "Lab06", "shaders", "LabShader.VS.glsl"), GL_VERTEX_SHADER);
-        shader->AddShader(PATH_JOIN(window->props.selfDir, "src/lab", "Lab06", "shaders", "TransparentShader.FS.glsl"), GL_FRAGMENT_SHADER);
-        shader->CreateAndLink();
-        shaders[shader->GetName()] = shader;
-    }
 
     // This is where the mesh info is defined in order to be used later
     {
-        DrawQuad();
         DrawCube();
         DrawSphere();
         DrawCylinder();
@@ -329,37 +344,39 @@ glm::vec3 GPGPU::SupportShape(Shape shape, glm::vec3 direction)
 {
     glm::vec3 center = shape.centerPosition;
     
-    if (shape.type == "cube") 
-    {
-        float semiinaltime = shape.length / 2;
-        return center + glm::vec3(direction.x >= 0 ? semiinaltime : -semiinaltime,
-                                  direction.y >= 0 ? semiinaltime : -semiinaltime,
-                                  direction.z >= 0 ? semiinaltime : -semiinaltime);
-    }
+    switch (shape.type) {
+        case ShapeType::Cube:
+        {
+            float semiinaltime = shape.length / 2;
+            return center + glm::vec3(direction.x >= 0 ? semiinaltime : -semiinaltime,
+                direction.y >= 0 ? semiinaltime : -semiinaltime,
+                direction.z >= 0 ? semiinaltime : -semiinaltime);
 
-    if (shape.type == "sphere")
-    {
-        float raza = shape.length / 2;
-        float len = glm::length(direction);
-        if (len < EPS) return center + glm::vec3(raza, 0, 0);
-        return center + direction * (raza / len); //nu merge doar center + raza?
-    }
-
-    if (shape.type == "cylinder") 
-    {
-        float r = shape.length / 2;
-        float hh = shape.length / 2;                   
-        glm::vec3 p = center;
-        p.y += (direction.y >= 0 ? hh : -hh);          
-
-        glm::vec2 radial(direction.x, direction.z);
-        float len = glm::length(radial);
-        if (len > EPS) {
-            radial = radial / len * r;         
-            p.x += radial.x;
-            p.z += radial.y;
         }
-        return p;
+        case ShapeType::Sphere:
+        {
+            float raza = shape.length / 2;
+            float len = glm::length(direction);
+            if (len < EPS) return center + glm::vec3(raza, 0, 0);
+            return center + direction * (raza / len); //nu merge doar center + raza?
+        }
+
+        case ShapeType::Cylinder:
+        {
+            float r = shape.length / 2;
+            float hh = shape.length / 2;
+            glm::vec3 p = center;
+            p.y += (direction.y >= 0 ? hh : -hh);
+
+            glm::vec2 radial(direction.x, direction.z);
+            float len = glm::length(radial);
+            if (len > EPS) {
+                radial = radial / len * r;
+                p.x += radial.x;
+                p.z += radial.y;
+            }
+            return p;
+        }
     }
 
     return center;
@@ -637,7 +654,7 @@ void GPGPU::AddEdge(std::vector<std::pair<int, int>>& edges, int a, int b)
 bool GPGPU::EPA(Shape shapeA, Shape shapeB, glm::vec3& normal, float& depth)
 {
     //doua sfere se rezolva direct: exact si mult mai rapid decat prin extinderea politopului
-    if (shapeA.type == "sphere" && shapeB.type == "sphere")
+    if (shapeA.type == ShapeType::Sphere && shapeB.type == ShapeType::Sphere)
     {
         glm::vec3 AB = shapeB.centerPosition - shapeA.centerPosition;
         float dist = glm::length(AB);
@@ -843,51 +860,10 @@ void GPGPU::Update(float deltaTimeSeconds)
     }
 
     //2. coliziuni, in mai multe treceri: rezolvarea unei perechi poate crea alta suprapunere
-    for (int iteration = 0; iteration < COLLISION_ITERATIONS; iteration++) {
-        for (size_t i = 0; i < shapes.size(); i++) {
-            for (size_t j = i + 1; j < shapes.size(); j++) {
-                ResolveCollision(shapes[i], shapes[j]);
-            }
-        }
-        for (auto& shape : shapes) KeepInside(shape);
-    }
-
-
-    //cub
-    {
-        //spate
-        //glm::mat4 spate = glm::mat4(1);
-        //spate = glm::translate(spate, glm::vec3(0, 0, -10));
-        //RenderSimpleMesh(meshes["quad"], shaders["TransparentShader"], spate, glm::vec3(1));
-
-        //stanga
-        glm::mat4 stanga = glm::mat4(1);
-        stanga = glm::translate(stanga, glm::vec3(-bigCubeLength / 2, 0, 0));
-        stanga = glm::rotate(stanga, glm::radians(90.0f), glm::vec3(0, 1, 0));
-        RenderSimpleMesh(meshes["quad"], shaders["TransparentShader"], stanga, glm::vec3(1));
-
-        //dreapta
-        glm::mat4 dreapta = glm::mat4(1);
-        dreapta = glm::translate(dreapta, glm::vec3(bigCubeLength / 2, 0, 0));
-        dreapta = glm::rotate(dreapta, glm::radians(90.0f), glm::vec3(0, 1, 0));
-        RenderSimpleMesh(meshes["quad"], shaders["TransparentShader"], dreapta, glm::vec3(1));
-
-        //sus
-        glm::mat4 sus = glm::mat4(1);
-        sus = glm::translate(sus, glm::vec3(0, bigCubeLength / 2, 0));
-        sus = glm::rotate(sus, glm::radians(90.0f), glm::vec3(1, 0, 0));
-        RenderSimpleMesh(meshes["quad"], shaders["TransparentShader"], sus, glm::vec3(1));
-
-        //jos
-        glm::mat4 jos = glm::mat4(1);
-        jos = glm::translate(jos, glm::vec3(0, -bigCubeLength / 2, 0));
-        jos = glm::rotate(jos, glm::radians(90.0f), glm::vec3(1, 0, 0));
-        RenderSimpleMesh(meshes["quad"], shaders["TransparentShader"], jos, glm::vec3(1));
-
-        //fata
-        glm::mat4 fata = glm::mat4(1);
-        fata = glm::translate(fata, glm::vec3(0, 0, 10));
-        RenderSimpleMesh(meshes["quad"], shaders["TransparentShader"], fata, glm::vec3(1));
+    for (int it = 0; it < COLLISION_ITERATIONS; it++) {
+        BuildPairs();                                   // O(n)
+        for (const auto& p : pairs) ResolveCollision(shapes[p.first], shapes[p.second]);
+        for (auto& s : shapes) KeepInside(s);
     }
 
     // Time measurements for framerate calculation
@@ -1032,21 +1008,21 @@ void GPGPU::OnKeyPress(int key, int mods)
     // Spawn cube within big cube
     if (key == GLFW_KEY_1)
     {
-        Shape newShape("cube", glm::vec3(rand() % bigCubeLength - bigCubeLength / 2, bigCubeLength / 2, rand() % bigCubeLength - bigCubeLength / 2), 1, glm::vec3(0, 0, 0), 1);
+        Shape newShape(ShapeType::Cube, glm::vec3(rand() % bigCubeLength - bigCubeLength / 2, bigCubeLength / 2, rand() % bigCubeLength - bigCubeLength / 2), 1, glm::vec3(0, 0, 0), 1);
 		shapes.push_back(newShape);
 		printf("Spawned cube at position (%.2f, %.2f, %.2f)\n", newShape.centerPosition.x, newShape.centerPosition.y, newShape.centerPosition.z); 
 	}
     // Spawn sphere within big cube
     if (key == GLFW_KEY_2)
     {
-        Shape newShape("sphere", glm::vec3(rand() % bigCubeLength - bigCubeLength / 2, bigCubeLength / 2, rand() % bigCubeLength - bigCubeLength / 2), 1, glm::vec3(0, 0, 0), 1);
+        Shape newShape(ShapeType::Sphere, glm::vec3(rand() % bigCubeLength - bigCubeLength / 2, bigCubeLength / 2, rand() % bigCubeLength - bigCubeLength / 2), 1, glm::vec3(0, 0, 0), 1);
 		shapes.push_back(newShape);
 		printf("Spawned sphere at position (%.2f, %.2f, %.2f)\n", newShape.centerPosition.x, newShape.centerPosition.y, newShape.centerPosition.z); 
     }
 	// Spawn cylinder within big cube
     if (key == GLFW_KEY_3)
     {
-        Shape newShape("cylinder", glm::vec3(rand() % bigCubeLength - bigCubeLength / 2, bigCubeLength / 2, rand() % bigCubeLength - bigCubeLength / 2), 1, glm::vec3(0, 0, 0), 1);
+        Shape newShape(ShapeType::Cylinder, glm::vec3(rand() % bigCubeLength - bigCubeLength / 2, bigCubeLength / 2, rand() % bigCubeLength - bigCubeLength / 2), 1, glm::vec3(0, 0, 0), 1);
 		shapes.push_back(newShape);
 		printf("Spawned cylinder at position (%.2f, %.2f, %.2f)\n", newShape.centerPosition.x, newShape.centerPosition.y, newShape.centerPosition.z);
     }
@@ -1054,15 +1030,15 @@ void GPGPU::OnKeyPress(int key, int mods)
     if (key == GLFW_KEY_4)
     {
         for (int i = 0; i < 100; ++i) {
-            Shape newShape("sphere", glm::vec3(rand() % bigCubeLength - bigCubeLength / 2, bigCubeLength / 2 + i / 10, rand() % bigCubeLength - bigCubeLength / 2), 1, glm::vec3(0, 0, 0), 1);
+            Shape newShape(ShapeType::Sphere, glm::vec3(rand() % bigCubeLength - bigCubeLength / 2, bigCubeLength / 2 + i / 10, rand() % bigCubeLength - bigCubeLength / 2), 1, glm::vec3(0, 0, 0), 1);
             shapes.push_back(newShape);
         }
         for (int i = 0; i < 250; ++i) {
-            Shape newShape("cube", glm::vec3(rand() % bigCubeLength - bigCubeLength / 2, bigCubeLength / 2 + i / 10, rand() % bigCubeLength - bigCubeLength / 2), 1, glm::vec3(0, 0, 0), 1);
+            Shape newShape(ShapeType::Cube, glm::vec3(rand() % bigCubeLength - bigCubeLength / 2, bigCubeLength / 2 + i / 10, rand() % bigCubeLength - bigCubeLength / 2), 1, glm::vec3(0, 0, 0), 1);
             shapes.push_back(newShape);
         }
         for (int i = 0; i < 500; ++i) {
-            Shape newShape("cylinder", glm::vec3(rand() % bigCubeLength - bigCubeLength / 2, bigCubeLength / 2 + i / 10, rand() % bigCubeLength - bigCubeLength / 2), 1, glm::vec3(0, 0, 0), 1);
+            Shape newShape(ShapeType::Cylinder, glm::vec3(rand() % bigCubeLength - bigCubeLength / 2, bigCubeLength / 2 + i / 10, rand() % bigCubeLength - bigCubeLength / 2), 1, glm::vec3(0, 0, 0), 1);
             shapes.push_back(newShape);
         }
     }
@@ -1070,31 +1046,31 @@ void GPGPU::OnKeyPress(int key, int mods)
     if (key == GLFW_KEY_5)
     {
         for (int i = 0; i < 250; ++i) {
-            Shape newShape("sphere", glm::vec3(rand() % bigCubeLength - bigCubeLength / 2, bigCubeLength / 2 + i / 10, rand() % bigCubeLength - bigCubeLength / 2), 1, glm::vec3(0, 0, 0), 1);
+            Shape newShape(ShapeType::Sphere, glm::vec3(rand() % bigCubeLength - bigCubeLength / 2, bigCubeLength / 2 + i / 10, rand() % bigCubeLength - bigCubeLength / 2), 1, glm::vec3(0, 0, 0), 1);
             shapes.push_back(newShape);
         }
         for (int i = 0; i < 500; ++i) {
-            Shape newShape("cube", glm::vec3(rand() % bigCubeLength - bigCubeLength / 2, bigCubeLength / 2 + i / 10, rand() % bigCubeLength - bigCubeLength / 2), 1, glm::vec3(0, 0, 0), 1);
+            Shape newShape(ShapeType::Cube, glm::vec3(rand() % bigCubeLength - bigCubeLength / 2, bigCubeLength / 2 + i / 10, rand() % bigCubeLength - bigCubeLength / 2), 1, glm::vec3(0, 0, 0), 1);
             shapes.push_back(newShape);
         }
         for (int i = 0; i < 1000; ++i) {
-            Shape newShape("cylinder", glm::vec3(rand() % bigCubeLength - bigCubeLength / 2, bigCubeLength / 2 + i / 10, rand() % bigCubeLength - bigCubeLength / 2), 1, glm::vec3(0, 0, 0), 1);
+            Shape newShape(ShapeType::Cylinder, glm::vec3(rand() % bigCubeLength - bigCubeLength / 2, bigCubeLength / 2 + i / 10, rand() % bigCubeLength - bigCubeLength / 2), 1, glm::vec3(0, 0, 0), 1);
             shapes.push_back(newShape);
         }
 	}
-	// Spawn 500 spheres, 1000 cubes, 2000 cylinders within big cube
+	// Spawn 500 spheres, 1000 cubes, 2500 cylinders within big cube
     if (key == GLFW_KEY_6)
     {
         for (int i = 0; i < 500; ++i) {
-            Shape newShape("sphere", glm::vec3(rand() % bigCubeLength - bigCubeLength / 2, bigCubeLength / 2 + i / 10, rand() % bigCubeLength - bigCubeLength / 2), 1, glm::vec3(0, 0, 0), 1);
+            Shape newShape(ShapeType::Sphere, glm::vec3(rand() % bigCubeLength - bigCubeLength / 2, bigCubeLength / 2 + i / 10, rand() % bigCubeLength - bigCubeLength / 2), 1, glm::vec3(0, 0, 0), 1);
             shapes.push_back(newShape);
         }
         for (int i = 0; i < 1000; ++i) {
-            Shape newShape("cube", glm::vec3(rand() % bigCubeLength - bigCubeLength / 2, bigCubeLength / 2 + i / 10 , rand() % bigCubeLength - bigCubeLength / 2), 1, glm::vec3(0, 0, 0), 1);
+            Shape newShape(ShapeType::Cube, glm::vec3(rand() % bigCubeLength - bigCubeLength / 2, bigCubeLength / 2 + i / 10 , rand() % bigCubeLength - bigCubeLength / 2), 1, glm::vec3(0, 0, 0), 1);
             shapes.push_back(newShape);
         }
-        for (int i = 0; i < 2000; ++i) {
-            Shape newShape("cylinder", glm::vec3(rand() % bigCubeLength - bigCubeLength / 2, bigCubeLength / 2 + i / 10 , rand() % bigCubeLength - bigCubeLength / 2), 1, glm::vec3(0, 0, 0), 1);
+        for (int i = 0; i < 2500; ++i) {
+            Shape newShape(ShapeType::Cylinder, glm::vec3(rand() % bigCubeLength - bigCubeLength / 2, bigCubeLength / 2 + i / 10 , rand() % bigCubeLength - bigCubeLength / 2), 1, glm::vec3(0, 0, 0), 1);
             shapes.push_back(newShape);
         }
 	}
